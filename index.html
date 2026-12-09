@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tủ Nhạc">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Tủ Nhạc</title>
+</head>
+<body>
+<main id="main"></main>
+
+<div id="mini" class="mini hidden">
+  <div class="mini-prog"><i id="miniBar"></i></div>
+  <div class="mini-in" data-act="openPlayer">
+    <div class="cv" id="miniCv"></div>
+    <div class="meta"><div class="t" id="miniTitle"></div><div class="s" id="miniArtist"></div></div>
+    <button class="ib" data-act="likeCurrent" id="miniLike" aria-label="Thích"></button>
+    <button class="ib" data-act="toggle" id="miniPlay" aria-label="Phát"></button>
+  </div>
+</div>
+
+<nav id="tabbar">
+  <button data-tab="library" class="on"><span class="ico" data-icon="library"></span>Thư viện</button>
+  <button data-tab="playlists"><span class="ico" data-icon="playlist"></span>Playlist</button>
+  <button data-tab="settings"><span class="ico" data-icon="settings"></span>Cài đặt</button>
+</nav>
+
+<section id="player" class="player" aria-hidden="true">
+  <div class="p-head" id="pHead">
+    <button class="ib" data-act="closePlayer" data-icon="down" aria-label="Đóng"></button>
+    <div class="p-ctx"><small>ĐANG PHÁT TỪ</small><b id="pCtx"></b></div>
+    <button class="ib" data-act="moreCurrent" data-icon="more" aria-label="Thêm"></button>
+  </div>
+  <div class="p-art"><div class="cv" id="pArt"></div></div>
+  <div class="p-info">
+    <div class="meta"><div class="t" id="pTitle"></div><div class="s" id="pArtist"></div></div>
+    <button class="ib" data-act="likeCurrent" id="pLike" aria-label="Thích"></button>
+  </div>
+  <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+  <div class="p-times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+  <div class="p-ctrl">
+    <button class="ib" data-act="shuffle" id="bShuffle" aria-label="Trộn bài"></button>
+    <button class="ib lg" data-act="prev" data-icon="prev" aria-label="Bài trước"></button>
+    <button class="ib play" data-act="toggle" id="bPlay" aria-label="Phát"></button>
+    <button class="ib lg" data-act="next" data-icon="next" aria-label="Bài sau"></button>
+    <button class="ib" data-act="repeat" id="bRepeat" aria-label="Lặp lại"></button>
+  </div>
+  <div class="p-foot">
+    <button class="ib" data-act="sleep" id="bSleep" aria-label="Hẹn giờ tắt"></button>
+    <span id="sleepLabel"></span>
+    <button class="ib" data-act="queue" data-icon="queue" aria-label="Hàng chờ"></button>
+  </div>
+</section>
+
+<section id="sheet" class="sheet" aria-hidden="true">
+  <div class="sheet-head"><b id="sheetTitle"></b><button class="txt" data-act="closeSheet">Xong</button></div>
+  <div class="sheet-body" id="sheetBody"></div>
+</section>
+
+<div id="modal" class="modal hidden"></div>
+<div id="toast" class="toast"></div>
+
+<input type="file" id="fileInput" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.aif,.aiff,.caf,.ogg,.opus" hidden>
+<audio id="audio" preload="auto" playsinline></audio>
+<script src="app.js"></script>
+</body>
+</html>
