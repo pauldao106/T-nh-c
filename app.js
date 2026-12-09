@@ -370,6 +370,7 @@ let loaded = false; // đã nạp bài vào audio hay chưa
 let sleepAt = 0, sleepEOT = false;
 
 function saveState() {
+  Promise.resolve().then(prepareNext);
   const o = { ctx: PL.ctx, ctxOrig: PL.ctxOrig, ctxIndex: PL.ctxIndex, upNext: PL.upNext, currentId: PL.currentId, fromUpNext: PL.fromUpNext, shuffle: PL.shuffle, repeat: PL.repeat, label: PL.label, pos: loaded ? audio.currentTime : PL.restorePos };
   try { localStorage.setItem('tn-state', JSON.stringify(o)); } catch { }
 }
@@ -401,33 +402,72 @@ document.addEventListener('touchend', primeAudio, { capture: true });
 document.addEventListener('click', primeAudio, { capture: true });
 
 let curURL = null, loadToken = 0, pendingSeek = 0;
+
+// Lấy URL phát được cho một bài (đọc từ bộ nhớ app). Việc này mất thời gian.
+async function getTrackURL(id) {
+  const t = S.tracks.get(id); if (!t) return null;
+  if (t.linked) { const f = S.links.get(linkKey(t)); return f ? URL.createObjectURL(f) : null; }
+  let f;
+  try { f = await idb.get('files', id); } catch (e) { console.error(e); }
+  if (!f) return null;
+  return URL.createObjectURL(new Blob([f.buf], { type: f.type || EXT_TYPE[extOf(t.fileName)] || 'audio/mpeg' }));
+}
+
+/* Đọc sẵn bài tiếp theo trong lúc bài hiện tại đang phát.
+   Khi app chạy nền hoặc khóa màn hình, iPhone tạm dừng trang ngay khi nhạc ngừng.
+   Nếu lúc hết bài mới đi đọc file thì việc đọc bị treo, nhạc đứng im.
+   Có sẵn bài thì lúc hết bài chỉ cần đổi nguồn và phát ngay, không phải chờ. */
+let prep = null, prepToken = 0;
+function peekNext() {
+  if (PL.upNext.length) return PL.upNext[0];
+  if (!PL.ctx.length) return null;
+  if (PL.ctxIndex < PL.ctx.length - 1) return PL.ctx[PL.ctxIndex + 1];
+  return PL.repeat === 'all' ? PL.ctx[0] : null;
+}
+async function prepareNext() {
+  const id = peekNext();
+  if (!id || (prep && prep.id === id)) return;
+  const my = ++prepToken;
+  const url = await getTrackURL(id);
+  if (my !== prepToken || peekNext() !== id) { if (url) URL.revokeObjectURL(url); return; }
+  if (prep) URL.revokeObjectURL(prep.url);
+  prep = url ? { id, url } : null;
+}
+function dropPrep() { prepToken++; if (prep) { URL.revokeObjectURL(prep.url); prep = null; } }
+
 async function loadTrack(id, { autoplay = true, startAt = 0 } = {}) {
   const t = S.tracks.get(id); if (!t) return;
   const token = ++loadToken;
+  let url;
+  if (prep && prep.id === id) {
+    // Đường nhanh: không có "await" nào trước khi phát.
+    url = prep.url; prep = null; prepToken++;
+  } else {
+    if (t.linked && !S.links.has(linkKey(t))) { askRelink(); return; }
+    PL.currentId = id; updateNowPlaying();
+    url = await getTrackURL(id);
+    if (token !== loadToken) { if (url) URL.revokeObjectURL(url); return; }
+    if (!url) { toast('Không đọc được file của bài này'); return; }
+  }
+  startTrack(id, url, autoplay, startAt);
+}
+
+function startTrack(id, url, autoplay, startAt) {
+  const t = S.tracks.get(id);
+  const old = curURL;
+  curURL = url;
+  pendingSeek = startAt;
+  audio.src = url;
+  loaded = true;
+  if (autoplay) {
+    const p = audio.play();
+    if (p) p.catch(e => { if (e.name !== 'AbortError') console.warn(e); });
+  }
+  // Phần còn lại (giao diện, màn hình khóa, lưu trạng thái) làm sau khi nhạc đã chạy.
+  if (old && old !== url) setTimeout(() => URL.revokeObjectURL(old), 3000);
   PL.currentId = id;
   updateNowPlaying();
-  let blob;
-  if (t.linked) {
-    // Bài nằm trong ứng dụng Tệp: phát thẳng từ file, không chép.
-    blob = S.links.get(linkKey(t));
-    if (!blob) { askRelink(); return; }
-  } else {
-    let f;
-    try { f = await idb.get('files', id); } catch (e) { console.error(e); }
-    if (token !== loadToken) return;
-    if (!f) { toast('Không đọc được file của bài này'); return; }
-    blob = new Blob([f.buf], { type: f.type || EXT_TYPE[extOf(t.fileName)] || 'audio/mpeg' });
-  }
-  const old = curURL;
-  curURL = URL.createObjectURL(blob);
-  pendingSeek = startAt;
-  audio.src = curURL;
-  loaded = true;
-  if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-  if (autoplay) {
-    try { await audio.play(); } catch (e) { if (e.name !== 'AbortError') console.warn(e); }
-    t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now(); idb.put('tracks', t);
-  }
+  if (autoplay) { t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now(); idb.put('tracks', t); }
   updateMediaSession(t);
   saveState();
 }
@@ -463,7 +503,6 @@ function next(auto = false) {
   if (!PL.ctx.length) { audio.pause(); return; }
   if (PL.ctxIndex < PL.ctx.length - 1) { PL.ctxIndex++; loadTrack(PL.ctx[PL.ctxIndex]); return; }
   // hết danh sách
-  if (PL.shuffle && PL.repeat === 'all') { PL.ctx = shuffleArr(PL.ctxOrig); }
   PL.ctxIndex = 0;
   loadTrack(PL.ctx[0], { autoplay: PL.repeat === 'all' || (!auto && !audio.paused) });
 }
@@ -512,16 +551,20 @@ audio.addEventListener('loadedmetadata', () => {
 });
 audio.addEventListener('ended', () => {
   if (!loaded) return;
-  if (sleepEOT) { sleepEOT = false; updateSleepLabel(); audio.currentTime = 0; audio.pause(); return; }
+  if (sleepEOT) { sleepEOT = false; updateSleepLabel(); updateModes(); audio.currentTime = 0; audio.pause(); return; }
   if (PL.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
-  next(true);
+  next(true); // bài kế đã được đọc sẵn nên phát ngay được, kể cả khi app đang chạy nền
 });
 audio.addEventListener('play', () => updatePlayIcons());
 audio.addEventListener('pause', () => { updatePlayIcons(); saveState(); });
+// Bài lỗi thì tự bỏ qua để danh sách không bị đứng (tối đa 3 bài lỗi liên tiếp).
+let errCount = 0;
+audio.addEventListener('playing', () => { errCount = 0; });
 audio.addEventListener('error', () => {
   if (!loaded || !audio.src || audio.src === SILENT) return;
   const t = S.tracks.get(PL.currentId);
   toast(`Không phát được: ${t ? t.title : ''}. Có thể định dạng không được hỗ trợ.`);
+  if (++errCount <= 3 && peekNext()) next(true);
 });
 let lastSave = 0;
 audio.addEventListener('timeupdate', () => {
@@ -594,6 +637,7 @@ function updatePlayIcons() {
 function updateModes() {
   const bs = $('#bShuffle'); bs.innerHTML = I.shuffle; bs.classList.toggle('on', PL.shuffle); bs.classList.toggle('dot', PL.shuffle);
   const br = $('#bRepeat'); br.innerHTML = PL.repeat === 'one' ? I.repeat1 : I.repeat; br.classList.toggle('on', PL.repeat !== 'off'); br.classList.toggle('dot', PL.repeat !== 'off');
+  audio.loop = PL.repeat === 'one' && !sleepEOT;
 }
 let lastPos = 0;
 function updateProgress(force) {
@@ -639,11 +683,11 @@ function updateSleepLabel() {
   $('#sleepLabel').textContent = sleepEOT ? 'Dừng khi hết bài' : sleepAt ? 'Dừng lúc ' + new Date(sleepAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
 }
 function sleepMenu() {
-  const set = (m) => () => { sleepEOT = false; sleepAt = m ? Date.now() + m * 60000 : 0; updateSleepLabel(); toast(m ? `Sẽ dừng sau ${m} phút` : 'Đã tắt hẹn giờ'); };
+  const set = (m) => () => { sleepEOT = false; sleepAt = m ? Date.now() + m * 60000 : 0; updateSleepLabel(); updateModes(); toast(m ? `Sẽ dừng sau ${m} phút` : 'Đã tắt hẹn giờ'); };
   actionSheet({ title: 'Hẹn giờ tắt nhạc' }, [
     ...[5, 15, 30, 45, 60, 90].map(m => ({ label: `${m} phút`, icon: 'moon', fn: set(m) })),
-    { label: 'Khi hết bài này', icon: 'music', fn: () => { sleepAt = 0; sleepEOT = true; updateSleepLabel(); toast('Sẽ dừng khi hết bài'); } },
-    ...(sleepAt || sleepEOT ? [{ label: 'Tắt hẹn giờ', icon: 'x', danger: true, fn: () => { sleepAt = 0; sleepEOT = false; updateSleepLabel(); toast('Đã tắt hẹn giờ'); } }] : []),
+    { label: 'Khi hết bài này', icon: 'music', fn: () => { sleepAt = 0; sleepEOT = true; updateSleepLabel(); updateModes(); toast('Sẽ dừng khi hết bài'); } },
+    ...(sleepAt || sleepEOT ? [{ label: 'Tắt hẹn giờ', icon: 'x', danger: true, fn: () => { sleepAt = 0; sleepEOT = false; updateSleepLabel(); updateModes(); toast('Đã tắt hẹn giờ'); } }] : []),
   ]);
 }
 
@@ -889,7 +933,7 @@ async function renderSettings() {
   <p>Sau khi thêm xong, bạn có thể xóa file gốc trong Tệp để đỡ tốn bộ nhớ. Nhưng nên giữ một bản sao ở đâu đó (máy tính, iCloud, Google Drive) để phòng trường hợp phải thêm lại.</p>
   <p>Nếu xóa app khỏi màn hình chính hoặc xóa dữ liệu trang web trong Cài đặt Safari, nhạc và playlist trong app sẽ mất.</p></div>
   <div class="actions"><button class="btn danger" data-act="wipe">${I.trash} Xóa toàn bộ thư viện</button></div>
-  <div class="small" style="margin-top:20px">Tủ Nhạc v1.1</div>`;
+  <div class="small" style="margin-top:20px">Tủ Nhạc v1.2</div>`;
   paintIcons(main);
 }
 
@@ -1098,7 +1142,7 @@ document.addEventListener('click', async e => {
     case 'persist': try { const ok = await navigator.storage.persist(); toast(ok ? 'Đã bật lưu lâu dài' : 'Trình duyệt chưa cho phép. Hãy cài app lên màn hình chính.'); } catch { } render(); break;
     case 'wipe':
       if (await dialog({ title: 'Xóa toàn bộ thư viện?', text: 'Tất cả bài hát và playlist trong app sẽ bị xóa. File gốc trong Tệp không bị ảnh hưởng.', ok: 'Xóa hết', danger: true })) {
-        audio.pause(); loaded = false; audio.removeAttribute('src');
+        audio.pause(); loaded = false; audio.removeAttribute('src'); dropPrep();
         for (const s of ['files', 'tracks', 'covers', 'playlists']) await idb.clear(s);
         S.tracks.clear(); S.playlists = []; S.coverKeys.clear(); coverURL.clear();
         Object.assign(PL, { ctx: [], ctxOrig: [], ctxIndex: -1, upNext: [], currentId: null, fromUpNext: false, label: '' });

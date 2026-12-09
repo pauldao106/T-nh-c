@@ -1,6 +1,6 @@
 // Lưu giao diện app để mở được khi không có mạng.
 // Nhạc không đi qua đây, nhạc nằm trong IndexedDB trên máy.
-const CACHE = 'tunhac-v2';
+const CACHE = 'tunhac-v3';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
