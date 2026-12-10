@@ -393,6 +393,7 @@ function loadState() {
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 let unlocked = false;
 function primeAudio() {
+  if (typeof kaStart === 'function' && !(actx && actx.state === 'running')) kaStart();
   if (unlocked || loaded) return;
   unlocked = true;
   audio.src = SILENT;
@@ -461,7 +462,8 @@ function startTrack(id, url, autoplay, startAt) {
   loaded = true;
   if (autoplay) {
     const p = audio.play();
-    if (p) p.catch(e => { if (e.name !== 'AbortError') console.warn(e); });
+    const title = S.tracks.get(id)?.title || '';
+    if (p) p.then(() => logEvt('đang phát: ' + title)).catch(e => { if (e.name !== 'AbortError') logEvt(`iPhone chặn phát "${title}": ${e.name}`); });
   }
   // Phần còn lại (giao diện, màn hình khóa, lưu trạng thái) làm sau khi nhạc đã chạy.
   if (old && old !== url) setTimeout(() => URL.revokeObjectURL(old), 3000);
@@ -574,6 +576,77 @@ audio.addEventListener('timeupdate', () => {
   const now = Date.now();
   if (now - lastSave > 5000) { lastSave = now; saveState(); }
 });
+
+
+/* ================= CHẠY NỀN (v1.3) =================
+   Trên iPhone, web app ở màn hình chính bị cho "ngủ" ngay khi âm thanh dừng.
+   Nếu đợi hết bài rồi mới đổi bài thì app đã ngủ, phải mở app lên mới phát tiếp.
+   Ba lớp bảo vệ:
+   1. Đổi sang bài kế khi bài hiện tại còn khoảng 0,25 giây, lúc âm thanh vẫn đang chạy.
+   2. Một luồng âm thanh im lặng chạy song song khi đang nghe, để phiên âm thanh không bị tắt giữa hai bài.
+   3. Xin iPhone dùng chế độ âm thanh "playback" (loại dành cho app nghe nhạc). */
+const LOG_KEY = 'tn-log';
+let logBuf = []; try { logBuf = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { }
+function logEvt(msg) {
+  const d = new Date();
+  const line = `${d.toLocaleTimeString('vi-VN', { hour12: false })} ${document.hidden ? '[nền]' : '[mở]'} ${msg}`;
+  logBuf.push(line); if (logBuf.length > 60) logBuf = logBuf.slice(-60);
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(logBuf)); } catch { }
+}
+
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { }
+
+let keepAlive = localStorage.getItem('tn-keepalive') !== 'off';
+let actx = null;
+function kaStart() {
+  if (!keepAlive) return;
+  try {
+    if (!actx) {
+      const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+      actx = new C();
+      const buf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate); // 1 giây im lặng, lặp mãi
+      const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+      src.connect(actx.destination); src.start(0);
+      actx.onstatechange = () => logEvt('luồng giữ nền: ' + actx.state);
+    }
+    if (actx.state !== 'running') actx.resume().catch(() => { });
+  } catch (e) { logEvt('không tạo được luồng giữ nền: ' + e.name); }
+}
+function kaStop() { try { if (actx && actx.state === 'running') actx.suspend(); } catch { } }
+
+// Đổi bài sớm
+let switchedFor = null, earlyTimer = 0;
+function canEarlySwitch() {
+  return loaded && !audio.paused && !audio.loop && !sleepEOT && curURL && switchedFor !== curURL && peekNext();
+}
+function earlySwitch(why) {
+  if (!canEarlySwitch()) return;
+  switchedFor = curURL;
+  logEvt(`đổi bài sớm (${why}), còn ${(audio.duration - audio.currentTime).toFixed(2)}s`);
+  next(true);
+}
+function scheduleEarly() {
+  clearTimeout(earlyTimer);
+  if (!canEarlySwitch() || !isFinite(audio.duration)) return;
+  const left = (audio.duration - audio.currentTime) / (audio.playbackRate || 1);
+  if (left > 40) return; // đặt hẹn giờ khi gần hết bài cho chính xác
+  earlyTimer = setTimeout(() => earlySwitch('hẹn giờ'), Math.max(0, (left - 0.25) * 1000));
+}
+audio.addEventListener('timeupdate', () => {
+  if (!loaded || !isFinite(audio.duration)) return;
+  if (audio.duration - audio.currentTime < 0.3) earlySwitch('timeupdate'); else scheduleEarly();
+});
+audio.addEventListener('seeked', scheduleEarly);
+audio.addEventListener('play', () => { kaStart(); scheduleEarly(); });
+let pauseTimer = 0;
+audio.addEventListener('pause', () => {
+  clearTimeout(earlyTimer);
+  // Chỉ tắt luồng giữ nền khi người dùng thật sự dừng nhạc, không tắt lúc đang đổi bài.
+  clearTimeout(pauseTimer);
+  pauseTimer = setTimeout(() => { if (audio.paused) kaStop(); }, 3000);
+});
+audio.addEventListener('ended', () => { if (loaded && audio.src !== SILENT) logEvt('hết bài (ended)'); });
+document.addEventListener('visibilitychange', () => logEvt(document.hidden ? 'app chuyển xuống nền' : 'app được mở lên'));
 
 /* ---- màn hình khóa / Control Center ---- */
 const artCache = new Map();
@@ -928,12 +1001,22 @@ async function renderSettings() {
     <li>Chọn "Thêm vào MH chính" (Add to Home Screen).</li>
     <li>Mở app từ biểu tượng Tủ Nhạc, rồi mới thêm nhạc. Nhạc thêm trong Safari và trong app ở màn hình chính là hai kho riêng.</li>
   </ol></div>
+  <div class="section-title">Phát nhạc khi thoát app</div>
+  <div class="card-box">
+    <div class="line"><span>Giữ nhạc chạy nền</span><button class="btn ${keepAlive ? 'pri' : ''}" data-act="toggleKA">${keepAlive ? 'Đang bật' : 'Đang tắt'}</button></div>
+    <p>Giúp app tự chuyển bài khi khóa màn hình hoặc mở app khác. Nếu thấy lạ (ví dụ màn hình khóa không hiện bài), thử tắt mục này.</p>
+  </div>
+  <div class="section-title">Nhật ký phát nhạc</div>
+  <div class="card-box"><p>Nếu vẫn bị dừng khi chuyển bài, hãy chụp màn hình phần này gửi người sửa lỗi.</p>
+    <pre class="log">${esc(logBuf.slice(-25).join('\n')) || 'Chưa có gì.'}</pre>
+    <div class="actions"><button class="btn" data-act="clearLog">Xóa nhật ký</button></div>
+  </div>
   <div class="section-title">Lưu ý</div>
   <div class="card-box"><p>Nhạc được chép vào bộ nhớ riêng của app trên iPhone, không tải lên mạng. Thêm một lần, lần sau mở app là nghe được ngay, kể cả khi không có mạng.</p>
   <p>Sau khi thêm xong, bạn có thể xóa file gốc trong Tệp để đỡ tốn bộ nhớ. Nhưng nên giữ một bản sao ở đâu đó (máy tính, iCloud, Google Drive) để phòng trường hợp phải thêm lại.</p>
   <p>Nếu xóa app khỏi màn hình chính hoặc xóa dữ liệu trang web trong Cài đặt Safari, nhạc và playlist trong app sẽ mất.</p></div>
   <div class="actions"><button class="btn danger" data-act="wipe">${I.trash} Xóa toàn bộ thư viện</button></div>
-  <div class="small" style="margin-top:20px">Tủ Nhạc v1.2</div>`;
+  <div class="small" style="margin-top:20px">Tủ Nhạc v1.3</div>`;
   paintIcons(main);
 }
 
@@ -1115,6 +1198,8 @@ document.addEventListener('click', async e => {
     case 'import': pickFiles('copy'); break;
     case 'relink': closeModal(); pickFiles('link'); break;
     case 'closeModal': closeModal(); break;
+    case 'toggleKA': keepAlive = !keepAlive; localStorage.setItem('tn-keepalive', keepAlive ? 'on' : 'off'); if (keepAlive) { if (!audio.paused) kaStart(); } else kaStop(); render(); break;
+    case 'clearLog': logBuf = []; localStorage.removeItem(LOG_KEY); render(); break;
     case 'back': back(); break;
     case 'libTab': S.libTab = k; render(); break;
     case 'playRow': playList(currentList, i, currentLabel); break;

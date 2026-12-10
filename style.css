@@ -229,3 +229,4 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bord
 .banner svg { color: var(--ac); flex: none; margin-top: 2px; }
 .banner b { font-size: 15px; color: var(--ac); }
 .as-item span { flex: 1; }
+.log { font: 11px/1.5 ui-monospace, Menlo, monospace; color: var(--tx2); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; margin: 6px 0; -webkit-user-select: text; user-select: text; }
